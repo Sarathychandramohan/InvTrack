@@ -5,6 +5,10 @@ const morgan = require('morgan');
 const cookieParser = require('cookie-parser');
 const { rateLimit } = require('express-rate-limit');
 const environment = require('./config/environment');
+const authRoutes = require('./routes/authRoutes');
+const categoryRoutes = require('./routes/categoryRoutes');
+const productRoutes = require('./routes/productRoutes');
+const supplierRoutes = require('./routes/supplierRoutes');
 
 const app = express();
 
@@ -17,6 +21,11 @@ app.use(cookieParser());
 
 // Allow a conservative 100 requests per IP every 15 minutes for API routes.
 app.use('/api/v1', rateLimit({ windowMs: 15 * 60 * 1000, limit: 100 }));
+app.locals.jwtExpiresIn = environment.JWT_EXPIRES_IN;
+app.use('/api/v1/auth', authRoutes);
+app.use('/api/v1/categories', categoryRoutes);
+app.use('/api/v1/products', productRoutes);
+app.use('/api/v1/suppliers', supplierRoutes);
 
 app.get('/api/v1/health', (req, res) => {
   res.status(200).json({
@@ -44,6 +53,7 @@ app.use((error, req, res, next) => {
     : error.message || 'Internal server error';
   res.status(status).json({
     error: message,
+    ...(status < 500 && error.details ? { details: error.details } : {}),
   });
 });
 

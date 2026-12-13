@@ -1,56 +1,127 @@
 # InvTrack Database Design
 
-This document distinguishes the database foundation that exists from proposed domain architecture. Proposed collections are not Mongoose models yet.
+## Scope and status
 
-## Part 1 — Current implementation
+This document records the authentication, catalog, and inventory-related Mongoose models that exist in the working tree. Schema and index declarations are covered by unit tests, but actual MongoDB persistence and index creation have not been independently verified for the latest implementation.
 
-### Connection and configuration
+## Database connection
 
-The server uses Mongoose and calls `mongoose.connect(environment.MONGODB_URI)` in `server/src/config/database.js`. `MONGODB_URI` is loaded through dotenv and validated by Zod. If absent, the current default is the local `invtrack` database URI. The example file documents this development shape without exposing a secret.
+`server/src/config/database.js` connects Mongoose using the configured MongoDB URI. Startup connects before the HTTP server listens; shutdown disconnects after the server closes. Registration currently uses ordered writes for Business, Warehouse, and User with compensating deletion if a later write fails. It does not use a multi-document transaction.
 
-`connectDatabase()` logs success and converts connection failures into `Unable to connect to MongoDB` after logging server-side. `disconnectDatabase()` disconnects when Mongoose is not already disconnected. Startup connects before listening; shutdown disconnects after HTTP close. If listen fails after connection, startup attempts cleanup and preserves the original error.
+## Implemented models
 
-### Actual models and schemas
+All implemented schemas use Mongoose timestamps, which add `createdAt` and `updatedAt` as dates. Object references below are MongoDB `ObjectId` values. Unless noted otherwise, string fields are trimmed by the schema and validation also occurs at the request boundary.
 
-No Mongoose models or schemas are present. `server/src/models/` contains only `.gitkeep`; there are no collections, indexes, migrations, repositories, or domain persistence services.
+### Business
 
-## Part 2 — Planned database architecture
+Collection/model: `Business`.
 
-These entities are proposed from project requirements. Field names are guidance, not implemented schemas. Every business-owned document should carry `businessId` unless inherently global.
+| Field | Type | Required/default | Constraints |
+|---|---|---|---|
+| `name` | String | Required | Trimmed; max 120 |
+| `contactEmail` | String | Optional | Trimmed, lowercased; max 254 |
+| `contactPhone` | String | Optional | Trimmed; max 40 |
+| `status` | String | Required; default `active` | Enum: `active`, `suspended` |
+| `createdAt`, `updatedAt` | Date | Automatic | Mongoose timestamps |
 
-| Collection/entity | Proposed purpose and fields | Relationships and indexes |
-|---|---|---|
-| Business | Tenant identity, name, status, audit timestamps. | Parent for business-owned records. |
-| User | Identity, business, role, password hash/status, audit timestamps. | Belongs to Business; login uniqueness to be finalized. |
-| Warehouse | Business warehouse identity, address/status. | Belongs to Business; code unique per business. |
-| Product | Business SKU, name, category, units, reorder settings, active status. | SKU unique per business; references Category. |
-| Category | Business category name and status. | Belongs to Business. |
-| Supplier | Supplier identity and contact details. | Belongs to Business; referenced by purchase orders. |
-| Customer | Customer identity and contact details. | Belongs to Business; referenced by orders/returns. |
-| Purchase Order | Supplier, lines, quantities, status, dates, business. | Lines reference Product; receiving tracks ordered/received. |
-| Goods Receipt | Purchase order, warehouse, received lines, status, timestamps. | Creates/links batches; supports partial receiving. |
-| Batch | Product, batch number, expiry, received quantity, supplier/receipt, warehouse, status. | Batch number unique per business and product. |
-| Stock Movement | Business, warehouse, product, batch, type, quantity, source, actor, timestamp. | Append-oriented ledger; index by business/warehouse/product/batch/time. |
-| Batch Balance | Product, batch, warehouse, physical/reserved/sellable/available quantities, version. | Unique per business/product/batch/warehouse. |
-| Reservation | Business, order, warehouse, product, batch, quantity, status, expiry, actor. | References order and balance; separate from movement. |
-| Sales Order | Customer, lines, requested quantities, status, business, dates. | Lines reference Product; allocations reference batches. |
-| Dispatch | Sales order, warehouse, allocated batches, quantities, actor/time. | Produces stock movements and changes reservations. |
-| Return | Customer/order, returned lines/batches, warehouse, reason, inspection status. | Inspection precedes sellable restoration. |
-| Recall and batch status | Recall event, affected batches, reason, status, dates; statuses include expired, recalled, blocked, damaged, quarantined, released. | Status controls reservation/dispatch/release. |
-| Audit information | Actor, action, entity/reference, before/after or event details, timestamp, business. | Index by business/entity/time. |
+Business is the tenant root. It has no `businessId` field and no declared unique index.
 
-### Business constraints
+### User
 
-- Business-level data isolation is mandatory; authorization must derive and enforce business context.
-- SKU uniqueness is per business; batch number uniqueness is per business and product.
-- Every stock-bearing record is associated with a warehouse.
-- Goods receipts may be partial, but received quantity cannot exceed the purchase order.
-- Stock operations cannot create negative physical, sellable, available, or reserved quantities.
-- Physical stock movements and reservations are separate; reserving is not a movement.
-- FEFO selects the earliest-expiring eligible batch with deterministic tie-breaking.
-- Expired, recalled, blocked, damaged, and quarantined batches cannot be reserved or dispatched.
-- Returned goods require inspection and disposition before sellable restoration.
+Collection/model: `User`.
 
-### Transactions and indexes
+| Field | Type | Required/default | Constraints |
+|---|---|---|---|
+| `name` | String | Required | Trimmed; max 120 |
+| `email` | String | Required | Trimmed, lowercased; max 254 |
+| `passwordHash` | String | Required | `select: false`; removed from JSON output |
+| `businessId` | ObjectId ref `Business` | Required | Also has a non-unique index |
+| `role` | String | Required | Enum: `Owner`, `Admin`, `Manager`, `Staff` |
+| `status` | String | Required; default `active` | Enum: `active`, `disabled` |
+| `createdAt`, `updatedAt` | Date | Automatic | Mongoose timestamps |
 
-Receiving, allocation, dispatch, returns, and other multi-document workflows may require MongoDB transactions so movement, balance, reservation, and order state remain atomic. Multi-document transactions require replica-set or sharded support; standalone MongoDB is insufficient. Current connection code does not configure transactions or a replica set, so this is planned/deferred. Listed indexes are design targets and require review against actual queries.
+Indexes: unique `{ email: 1 }`; non-unique `{ businessId: 1 }`. Email uniqueness is global across businesses, not tenant-scoped. JSON output removes `passwordHash` and `__v`.
+
+### Warehouse
+
+Collection/model: `Warehouse`.
+
+| Field | Type | Required/default | Constraints |
+|---|---|---|---|
+| `businessId` | ObjectId ref `Business` | Required | Tenant owner |
+| `name` | String | Required | Trimmed; max 120 |
+| `address` | Nested object | Optional | Optional `line1` max 160, `city` max 100, `region` max 100, `postalCode` max 24, `country` max 80; all trimmed |
+| `status` | String | Required; default `active` | Enum: `active`, `inactive` |
+| `createdAt`, `updatedAt` | Date | Automatic | Mongoose timestamps |
+
+Unique index: `{ businessId: 1, name: 1 }`. The current registration flow creates the initial active warehouse.
+
+### Category
+
+Collection/model: `Category`.
+
+| Field | Type | Required/default | Constraints |
+|---|---|---|---|
+| `businessId` | ObjectId ref `Business` | Required | Tenant owner |
+| `name` | String | Required | Trimmed; max 120 |
+| `normalizedName` | String | Required; internal | Derived as trimmed lowercase name; `select: false` |
+| `description` | String | Optional | Trimmed; max 500 |
+| `status` | String | Required; default `active` | Enum: `active`, `inactive` |
+| `createdAt`, `updatedAt` | Date | Automatic | Mongoose timestamps |
+
+Indexes: unique `{ businessId: 1, normalizedName: 1 }`; non-unique `{ businessId: 1, status: 1, name: 1 }`. JSON output removes `normalizedName` and `__v`. This gives case-insensitive category-name uniqueness within a business.
+
+### Product
+
+Collection/model: `Product`.
+
+| Field | Type | Required/default | Constraints |
+|---|---|---|---|
+| `businessId` | ObjectId ref `Business` | Required | Tenant owner |
+| `sku` | String | Required | Trimmed, uppercased; max 64; unique per business through index |
+| `name` | String | Required | Trimmed; max 120 |
+| `description` | String | Optional | Trimmed; max 500 |
+| `categoryId` | ObjectId ref `Category` | Optional | May be absent; API update may clear it with `null` |
+| `unitOfMeasure` | String | Required | Trimmed; max 32 |
+| `status` | String | Required; default `active` | Enum: `active`, `inactive` |
+| `createdAt`, `updatedAt` | Date | Automatic | Mongoose timestamps |
+
+Indexes: unique `{ businessId: 1, sku: 1 }`; non-unique `{ businessId: 1, categoryId: 1, status: 1 }` and `{ businessId: 1, status: 1, name: 1 }`. The service permits a category only when it is active and belongs to the same business.
+
+### Supplier
+
+Collection/model: `Supplier`.
+
+| Field | Type | Required/default | Constraints |
+|---|---|---|---|
+| `businessId` | ObjectId ref `Business` | Required | Tenant owner |
+| `name` | String | Required | Trimmed; max 120 |
+| `contactName` | String | Optional | Trimmed; max 120 |
+| `email` | String | Optional | Trimmed, lowercased; max 254 |
+| `phone` | String | Optional | Trimmed; max 40 |
+| `address` | Nested object | Optional | Same optional address fields and limits as Warehouse |
+| `status` | String | Required; default `active` | Enum: `active`, `inactive` |
+| `createdAt`, `updatedAt` | Date | Automatic | Mongoose timestamps |
+
+Index: non-unique `{ businessId: 1, status: 1, name: 1 }`. There is no unique supplier-name or contact index in the current schema.
+
+## Relationships and tenant isolation
+
+- A User belongs to one Business through `businessId`.
+- A Warehouse, Category, Product, and Supplier belongs to one Business through `businessId`.
+- A Product optionally references a Category through `categoryId`; the service validates same-business ownership and active status before assignment.
+- Business-owned catalog queries apply the authenticated business context on the server and overwrite any caller-supplied `businessId`.
+- Authentication reloads the User and Business and rejects missing, disabled, or inactive records. Catalog services scope list, get, update, and deactivate operations to that business.
+- API writes do not accept `businessId` or `status`; new catalog records are created active, and status changes are performed through soft deactivation.
+
+The schema declarations provide indexes, but index creation against a real MongoDB instance is still an outstanding integration check. The current unit tests do not prove cross-business behavior against a live database.
+
+## Status and soft deactivation
+
+Business status is `active` or `suspended`; User status is `active` or `disabled`; Warehouse, Category, Product, and Supplier status is `active` or `inactive`. Catalog `DELETE` sets `status` to `inactive` and retains the document and timestamps. Catalog `PATCH` only updates active records. Inactive records can still be fetched by ID and listed explicitly with `status=inactive`; they are not physically removed.
+
+## Not implemented: future inventory entities
+
+Mongoose schemas exist for Batch, BatchStatusEvent, InventoryBalance, StockMovement, StockOperation, and Warehouse. Helper utilities also exist for quantities, dates, FEFO candidate adaptation/allocation, and stock-operation request canonicalization/idempotency decisions. These are model/helper foundations only: no inventory HTTP routes or transaction-backed stock mutation workflows are implemented. Customer, Purchase Order, Goods Receipt, Reservation, Sales Order, Dispatch, Return, Recall, audit events, and reporting snapshots remain future design areas.
+
+MongoDB currently runs standalone (`setName=null`). Transaction-dependent stock operations are blocked until a supported replica-set or sharded topology is configured. FEFO selection, batch expiry/recall controls, partial receiving, persisted stock ledger/balance updates, reservation separation, non-negative stock enforcement, and transactional multi-document workflows must not be treated as implemented.

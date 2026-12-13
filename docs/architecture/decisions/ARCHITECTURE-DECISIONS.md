@@ -50,7 +50,7 @@ This register separates decisions reflected in the foundation from proposed doma
 
 - **Status:** Accepted
 - **Context:** API evolution should avoid breaking existing clients.
-- **Decision:** Expose routes below `/api/v1`; currently only `/api/v1/health` exists.
+- **Decision:** Expose routes below `/api/v1`; health, auth, category, product, and supplier routes currently exist.
 - **Reasoning:** The foundation already uses this prefix.
 - **Alternatives:** Not recorded.
 - **Consequences:** Future modules should be added under the versioned prefix.
@@ -75,7 +75,7 @@ This register separates decisions reflected in the foundation from proposed doma
 - **Decision:** Use Helmet, configured CORS, Morgan, JSON parsing, cookie parsing, rate limiting, 404 forwarding, and one final error handler.
 - **Reasoning:** These are present in the Express app.
 - **Alternatives:** Not recorded.
-- **Consequences:** Requests receive common protections and JSON errors; authentication is not implemented.
+- **Consequences:** Requests receive common protections and JSON errors. Authentication and catalog routes are implemented; inventory routes are not.
 - **Implementation status:** Implemented and verified by source inspection; runtime evidence is in [`TESTING.md`](../../TESTING.md).
 - **Related files:** `server/src/app.js`, `server/src/config/environment.js`.
 
@@ -98,7 +98,7 @@ This register separates decisions reflected in the foundation from proposed doma
 - **Reasoning:** Product totals cannot provide required traceability.
 - **Alternatives:** Not recorded.
 - **Consequences:** Stock-changing operations must preserve movement/balance consistency and auditability.
-- **Implementation status:** Not implemented; no models exist.
+- **Implementation status:** Partial. Batch, batch-status-event, inventory-balance, stock-movement, stock-operation, and warehouse models exist, as do quantity/date, FEFO, and stock-operation helper utilities. No inventory HTTP workflows or transaction-backed stock mutation service exist.
 - **Related files:** [`DATABASE-DESIGN.md`](../../DATABASE-DESIGN.md), [`PROJECT-REQUIREMENTS.md`](../../PROJECT-REQUIREMENTS.md).
 
 ## AD-010 — Reservation separation and FEFO allocation
@@ -120,5 +120,5 @@ This register separates decisions reflected in the foundation from proposed doma
 - **Reasoning:** MongoDB transactions require replica-set or sharded deployment support.
 - **Alternatives:** Single-document atomic updates where the invariant fits one document; not sufficient for every workflow.
 - **Consequences:** Database setup must support transactions before those modules are enabled.
-- **Implementation status:** Deferred; no transaction code or models exist.
+- **Implementation status:** Deferred for stock workflows. MongoDB currently runs standalone (`setName=null`), so transaction-dependent operations are blocked until a supported replica-set or sharded topology is configured. Inventory models/helpers exist, but transaction-backed stock workflows do not.
 - **Related files:** [`DATABASE-DESIGN.md`](../../DATABASE-DESIGN.md), [`AI-WORKFLOW.md`](../../ai-development/AI-WORKFLOW.md).
